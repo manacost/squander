@@ -24,6 +24,9 @@ Implemented.
   behavior define correctness.
 - `submit` performs no readback and resolves only after submitted work is safe
   for frame-owned resource leases to release.
+- Commands recorded inside a `camera.draw()` scope retain that camera context
+  through frame submission, so world coordinates are converted consistently
+  even though submission occurs after the synchronous camera callback returns.
 - `capture` is an explicit diagnostic request. It schedules a readback for the
   complete frame's eventual submission and returns a promise for deterministic
   pixels. A caller requests capture before `submit`; normal frames never call

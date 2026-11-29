@@ -4,7 +4,7 @@ import { resolve_texture_filtering, type TextureFilteringOptions } from "./textu
 import { decode_image_source } from "./image_loading.js";
 import { create_resource_owner, type ResourceHandle, type ResourceLease, type ResourceOwner } from "./resource_ownership.js";
 import type { Color } from "./colors.js";
-import { get_active_camera, type Bounds } from "./camera.js";
+import { get_active_camera, type Bounds, type Camera } from "./camera.js";
 import { calculate_responsive_viewport, type ViewportSize } from "./viewport_sizing.js";
 import {
   has_drawable_area,
@@ -1258,10 +1258,11 @@ export const create_webgpu_renderer = async (options: WebGpuRendererOptions): Pr
       throw new Error("WebGPU renderer is disposed");
     }
     assert_color(clear_color);
-    type FrameGroup = Readonly<{
+    type FrameGroup = {
       commands: RenderCommand[];
+      camera?: Camera;
       target?: Readonly<{ state: RenderTargetState; lease: ResourceLease<GPUTexture> }>;
-    }>;
+    };
     const groups: FrameGroup[] = [{ commands: [] }];
     const target_leases = new Map<WebGpuRenderTarget, ResourceLease<GPUTexture>>();
     let current_group = groups[0];
@@ -1277,6 +1278,13 @@ export const create_webgpu_renderer = async (options: WebGpuRendererOptions): Pr
     };
     const draw_frame_commands = (next_commands: readonly RenderCommand[]): void => {
       assert_open();
+      const camera = get_active_camera();
+      if (current_group.commands.length > 0 && current_group.camera !== camera) {
+        current_group = { commands: [], camera, target: current_group.target };
+        groups.push(current_group);
+      } else if (current_group.commands.length === 0) {
+        current_group.camera = camera;
+      }
       current_group.commands.push(...next_commands);
     };
     const set_target = (target?: WebGpuRenderTarget): void => {
@@ -1308,19 +1316,21 @@ export const create_webgpu_renderer = async (options: WebGpuRendererOptions): Pr
           const target_key = group.target?.state ?? canvas_key;
           const clear = !seen_targets.has(target_key);
           seen_targets.add(target_key);
-          await render_commands(group.commands, {
-            readback: false,
-            allow_empty: true,
-            clear,
-            clear_color,
-            target:
-              group.target === undefined
-                ? undefined
-                : { lease: group.target.lease, width: group.target.state.width, height: group.target.state.height },
-            target_leases,
-            encoder,
-            deferred_cleanup,
-          });
+          const render_group = (): Promise<Uint8Array | undefined> =>
+            render_commands(group.commands, {
+              readback: false,
+              allow_empty: true,
+              clear,
+              clear_color,
+              target:
+                group.target === undefined
+                  ? undefined
+                  : { lease: group.target.lease, width: group.target.state.width, height: group.target.state.height },
+              target_leases,
+              encoder,
+              deferred_cleanup,
+            });
+          await (group.camera === undefined ? render_group() : group.camera.draw(render_group));
         }
         if (capture_requested) {
           const captured_pixels = await submit_and_readback(encoder, context.getCurrentTexture());

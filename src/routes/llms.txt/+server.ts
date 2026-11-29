@@ -618,7 +618,8 @@ camera.draw(() => {
 \`\`\`
 
 Drawing inside a camera scope uses world space; drawing outside it uses screen
-space. Camera scope restoration is synchronous, including when a callback
+space. Frame commands recorded inside a camera scope retain that camera through
+submission. Camera scope restoration is synchronous, including when a callback
 throws. Opt-in bounded render culling is available; cursor-anchored zoom and
 swappable projections remain deferred.
 

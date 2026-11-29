@@ -549,6 +549,29 @@ describe("[webgpu-runtime] renderer CPU orchestration", () => {
     ).rejects.toThrow("disposed");
   });
 
+  it("retains the camera context for production frame submission", async () => {
+    const fake = install_webgpu();
+    const target_canvas = canvas();
+    (target_canvas.getContext as ReturnType<typeof vi.fn>).mockReturnValue(fake.context);
+    const renderer = await create_webgpu_renderer({ canvas: target_canvas, width: 2, height: 2 });
+    const camera = create_camera({ x: 10, y: 10, viewport: { logical_width: 2, logical_height: 2 } });
+    const frame = renderer.begin_frame();
+
+    camera.draw(() => {
+      frame.draw_commands([
+        { kind: "rectangle", draw: { rectangle: { x: 9, y: 9, width: 2, height: 2 }, color: rgba(1, 0, 0, 1) } },
+      ]);
+    });
+    await frame.submit();
+
+    const vertex_upload = (fake.device.queue as { writeBuffer: ReturnType<typeof vi.fn> }).writeBuffer.mock.calls.find(
+      (call) => call[2] instanceof Float32Array && call[2].length === 72,
+    );
+    expect(vertex_upload?.[2]?.[0]).toBeCloseTo(-1);
+    expect(vertex_upload?.[2]?.[1]).toBeCloseTo(1);
+    renderer.dispose();
+  });
+
   it("[render-culling] skips only offscreen bounded commands and keeps unbounded draws", async () => {
     const fake = install_webgpu();
     const target_canvas = canvas();
