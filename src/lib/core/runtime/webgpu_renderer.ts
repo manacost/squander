@@ -34,6 +34,7 @@ export type WebGpuRendererOptions = Readonly<{
   height: number;
   viewport?: ViewportSize;
   cull_offscreen?: boolean;
+  adapter_options?: GPURequestAdapterOptions;
 }>;
 
 export type WebGpuTexture = Readonly<{
@@ -155,12 +156,39 @@ export type WebGpuRenderer = Readonly<{
   dispose: () => void;
 }>;
 
+export type WebGpuUnavailableDiagnostics = Readonly<{
+  adapter_options: GPURequestAdapterOptions | undefined;
+  adapter_retry: "not_attempted" | "succeeded" | "returned_null";
+  secure_context: boolean;
+  webgpu_permission: boolean | "unknown";
+  user_agent: string;
+}>;
+
 export class WebGpuUnavailableError extends Error {
-  public constructor(message: string) {
+  public readonly diagnostics: WebGpuUnavailableDiagnostics | undefined;
+
+  public constructor(message: string, diagnostics?: WebGpuUnavailableDiagnostics) {
     super(message);
     this.name = "WebGpuUnavailableError";
+    this.diagnostics = diagnostics;
   }
 }
+
+type PermissionsPolicyLike = Readonly<{ allowsFeature: (feature: string) => boolean }>;
+
+const is_permissions_policy = (value: unknown): value is PermissionsPolicyLike => {
+  if (value === null || typeof value !== "object" || !("allowsFeature" in value)) return false;
+  return typeof value.allowsFeature === "function";
+};
+
+const get_webgpu_permission = (): boolean | "unknown" => {
+  if (typeof document === "undefined" || !("permissionsPolicy" in document)) return "unknown";
+  const permissions_policy: unknown = document.permissionsPolicy;
+  return is_permissions_policy(permissions_policy) ? permissions_policy.allowsFeature("webgpu") : "unknown";
+};
+
+const webgpu_recovery_hint =
+  'Enable "Use graphics acceleration when available" in your browser settings, restart the browser, and try again.';
 
 const assert_color = (color: ClearColor): void => {
   for (const [name, value] of Object.entries(color)) {
@@ -289,9 +317,21 @@ export const create_webgpu_renderer = async (options: WebGpuRendererOptions): Pr
   if (!("gpu" in navigator)) {
     throw new WebGpuUnavailableError("WebGPU is unavailable");
   }
-  const adapter = await navigator.gpu.requestAdapter();
+  const adapter_options = options.adapter_options;
+  let adapter = adapter_options === undefined ? await navigator.gpu.requestAdapter() : await navigator.gpu.requestAdapter(adapter_options);
+  let adapter_retry: WebGpuUnavailableDiagnostics["adapter_retry"] = "not_attempted";
+  if (adapter === null && adapter_options !== undefined) {
+    adapter = await navigator.gpu.requestAdapter();
+    adapter_retry = adapter === null ? "returned_null" : "succeeded";
+  }
   if (adapter === null) {
-    throw new WebGpuUnavailableError("no WebGPU adapter is available");
+    throw new WebGpuUnavailableError(`no WebGPU adapter is available. ${webgpu_recovery_hint}`, {
+      adapter_options,
+      adapter_retry,
+      secure_context: window.isSecureContext,
+      webgpu_permission: get_webgpu_permission(),
+      user_agent: navigator.userAgent,
+    });
   }
   const device = await adapter.requestDevice();
   const context = options.canvas.getContext("webgpu");

@@ -5,6 +5,9 @@ import { create_webgpu_renderer, WebGpuUnavailableError } from "./webgpu_rendere
 import type { WebGpuFont } from "./font_loading.js";
 import { rgba } from "./colors.js";
 
+type AdapterRequestMock = ReturnType<typeof vi.fn<() => Promise<Record<string, unknown> | null>>>;
+type InstalledWebGpu = ReturnType<typeof create_fake_device> & { request_adapter: AdapterRequestMock };
+
 class FakeTexture {
   public label = "";
   public readonly destroy = vi.fn();
@@ -96,15 +99,24 @@ const create_fake_device = (): {
 };
 
 const install_webgpu = (
-  setup: { adapter?: Record<string, unknown> | null; context?: Record<string, unknown> | null; format?: string } = {},
-): ReturnType<typeof create_fake_device> & { context: Record<string, unknown> | null } => {
+  setup: {
+    adapter?: Record<string, unknown> | null;
+    context?: Record<string, unknown> | null;
+    format?: string;
+    user_agent?: string;
+    webgpu_permission?: boolean;
+  } = {},
+): InstalledWebGpu => {
   const fake = create_fake_device();
-  const adapter = "adapter" in setup ? setup.adapter : { requestDevice: vi.fn(async () => fake.device) };
-  const context = setup.context === null ? null : (setup.context ?? fake.context);
+  const adapter: Record<string, unknown> | null =
+    "adapter" in setup && setup.adapter !== undefined ? setup.adapter : { requestDevice: vi.fn(async () => fake.device) };
+  const context: Record<string, unknown> | null = setup.context === null ? null : (setup.context ?? fake.context);
+  const request_adapter = vi.fn<() => Promise<Record<string, unknown> | null>>(() => Promise.resolve(adapter));
   vi.stubGlobal("window", { isSecureContext: true });
   vi.stubGlobal("navigator", {
+    userAgent: setup.user_agent ?? "test browser",
     gpu: {
-      requestAdapter: vi.fn(async () => adapter),
+      requestAdapter: request_adapter,
       getPreferredCanvasFormat: vi.fn(() => setup.format ?? "rgba8unorm"),
     },
   });
@@ -117,6 +129,7 @@ const install_webgpu = (
   }
   vi.stubGlobal("FontFace", TestFontFace);
   vi.stubGlobal("document", {
+    permissionsPolicy: setup.webgpu_permission === undefined ? undefined : { allowsFeature: vi.fn(() => setup.webgpu_permission) },
     createElement: vi.fn(() => ({
       width: 0,
       height: 0,
@@ -137,7 +150,7 @@ const install_webgpu = (
     "createImageBitmap",
     vi.fn(async () => ({ width: 1, height: 1, close: vi.fn() })),
   );
-  return { ...fake, context } as ReturnType<typeof create_fake_device> & { context: Record<string, unknown> | null };
+  return { ...fake, context, request_adapter } as InstalledWebGpu;
 };
 
 const canvas = (): HTMLCanvasElement => ({ width: 0, height: 0, getContext: vi.fn(() => null) }) as unknown as HTMLCanvasElement;
@@ -233,6 +246,61 @@ describe("[webgpu-runtime] renderer CPU orchestration", () => {
     const no_context = install_webgpu({ context: null });
     await expect(create_webgpu_renderer({ canvas: canvas(), width: 2, height: 2 })).rejects.toThrow("context");
     expect(no_context.device.destroy as ReturnType<typeof vi.fn>).toHaveBeenCalledOnce();
+  });
+
+  it("uses configured adapter options when the first request succeeds", async () => {
+    const fake = install_webgpu();
+    const target_canvas = canvas();
+    (target_canvas.getContext as ReturnType<typeof vi.fn>).mockReturnValue(fake.context);
+    const adapter_options = { powerPreference: "high-performance" } satisfies GPURequestAdapterOptions;
+
+    const renderer = await create_webgpu_renderer({ canvas: target_canvas, width: 2, height: 2, adapter_options });
+
+    const { request_adapter } = fake;
+    expect(request_adapter).toHaveBeenCalledOnce();
+    expect(request_adapter.mock.calls[0]).toEqual([adapter_options]);
+    renderer.dispose();
+  });
+
+  it("retries an options request without arguments when the browser returns no adapter", async () => {
+    const fake = install_webgpu({ adapter: null });
+    const adapter = { requestDevice: vi.fn(async () => fake.device) };
+    const { request_adapter } = fake;
+    request_adapter.mockResolvedValueOnce(null).mockResolvedValueOnce(adapter);
+    const target_canvas = canvas();
+    (target_canvas.getContext as ReturnType<typeof vi.fn>).mockReturnValue(fake.context);
+    const adapter_options = { powerPreference: "low-power" } satisfies GPURequestAdapterOptions;
+
+    const renderer = await create_webgpu_renderer({ canvas: target_canvas, width: 2, height: 2, adapter_options });
+
+    expect(request_adapter.mock.calls).toEqual([[adapter_options], []]);
+    renderer.dispose();
+  });
+
+  it("attaches adapter, context, policy, and browser diagnostics when both requests fail", async () => {
+    const fake = install_webgpu({ adapter: null, user_agent: "diagnostic browser", webgpu_permission: false });
+    const target_canvas = canvas();
+    (target_canvas.getContext as ReturnType<typeof vi.fn>).mockReturnValue(fake.context);
+    const adapter_options = { powerPreference: "high-performance" } satisfies GPURequestAdapterOptions;
+    const { request_adapter } = fake;
+
+    const failure = await create_webgpu_renderer({ canvas: target_canvas, width: 2, height: 2, adapter_options }).catch(
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(WebGpuUnavailableError);
+    expect(failure).toMatchObject({
+      diagnostics: {
+        adapter_options,
+        adapter_retry: "returned_null",
+        secure_context: true,
+        webgpu_permission: false,
+        user_agent: "diagnostic browser",
+      },
+    });
+    expect(request_adapter.mock.calls).toEqual([[adapter_options], []]);
+    expect((failure as Error).message).toMatch(/graphics acceleration/i);
+    expect((failure as Error).message).toMatch(/restart/i);
   });
 
   it("[blend-modes] covers texture uploads, command batch breaks, viewport changes, and idempotent disposal", async () => {
@@ -558,17 +626,18 @@ describe("[webgpu-runtime] renderer CPU orchestration", () => {
     const frame = renderer.begin_frame();
 
     camera.draw(() => {
-      frame.draw_commands([
-        { kind: "rectangle", draw: { rectangle: { x: 9, y: 9, width: 2, height: 2 }, color: rgba(1, 0, 0, 1) } },
-      ]);
+      frame.draw_commands([{ kind: "rectangle", draw: { rectangle: { x: 9, y: 9, width: 2, height: 2 }, color: rgba(1, 0, 0, 1) } }]);
     });
     await frame.submit();
 
     const vertex_upload = (fake.device.queue as { writeBuffer: ReturnType<typeof vi.fn> }).writeBuffer.mock.calls.find(
       (call) => call[2] instanceof Float32Array && call[2].length === 72,
     );
-    expect(vertex_upload?.[2]?.[0]).toBeCloseTo(-1);
-    expect(vertex_upload?.[2]?.[1]).toBeCloseTo(1);
+    const vertex_data = (vertex_upload as unknown[] | undefined)?.[2];
+    expect(vertex_data).toBeInstanceOf(Float32Array);
+    if (!(vertex_data instanceof Float32Array)) throw new Error("expected a vertex upload");
+    expect(vertex_data[0]).toBeCloseTo(-1);
+    expect(vertex_data[1]).toBeCloseTo(1);
     renderer.dispose();
   });
 

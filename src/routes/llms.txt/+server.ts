@@ -453,12 +453,21 @@ samplers, and readback path. It requires \`navigator.gpu\` and a secure context.
 Use \`create_webgpu_renderer\` directly when a standalone renderer is useful;
 normally \`create_game\` creates and owns it.
 
+Pass optional \`adapter_options\` when the browser should prefer a specific
+adapter. If that request returns \`null\`, the renderer retries once with no
+options. If both requests return \`null\`, \`WebGpuUnavailableError\` includes
+\`diagnostics\` with the original options, retry result, secure-context state,
+WebGPU Permissions Policy state, and user agent. Its message recommends
+enabling "Use graphics acceleration when available" in browser settings,
+restarting the browser, and trying again.
+
 \`\`\`ts
 ${documentation_examples.webgpu.trimEnd()}
 \`\`\`
 
 Handle \`WebGpuUnavailableError\` and \`GameDeviceLostError\` at an
-application boundary. Renderer-owned targets and constrained texture fragment
+application boundary. Inspect \`WebGpuUnavailableError.diagnostics\` when
+adapter creation fails. Renderer-owned targets and constrained texture fragment
 effects are available for offscreen composition and postprocessing; mipmaps,
 swappable projections, and arbitrary shader bindings remain outside the current
 contract.

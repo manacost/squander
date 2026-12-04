@@ -261,12 +261,19 @@ export const core_guides = [
     test_file: "tests/webgpu-renderer.spec.ts",
     example_description: "See the production WebGPU renderer create a surface and draw a frame.",
     explanation:
-      "The renderer owns the adapter, device, canvas context, pipelines, textures, samplers, and readback path. Device loss is reported as a typed game error.",
-    types: ["WebGpuRenderer", "WebGpuRendererOptions", "RenderFrame", "WebGpuUnavailableError", "GameDeviceLostError"],
+      "The renderer owns the adapter, device, canvas context, pipelines, textures, samplers, and readback path. Adapter options are retried without options when a browser returns no adapter. Device loss and initialization failures are reported as typed game errors; adapter failures include secure-context, Permissions Policy, browser, and retry diagnostics.",
+    types: [
+      "WebGpuRenderer",
+      "WebGpuRendererOptions",
+      "WebGpuUnavailableDiagnostics",
+      "RenderFrame",
+      "WebGpuUnavailableError",
+      "GameDeviceLostError",
+    ],
     sample:
-      'const renderer = await create_webgpu_renderer({ canvas, width: 800, height: 450 });\nconst frame = renderer.begin_frame();\nframe.draw_commands([{ kind: "rectangle", draw: { rectangle: { x: 0, y: 0, width: 800, height: 450 }, color: { red: 0, green: 0, blue: 0, alpha: 1 } } }]);\nawait frame.submit();\nrenderer.dispose();',
+      'const renderer = await create_webgpu_renderer({ canvas, width: 800, height: 450, adapter_options: { powerPreference: "high-performance" } });\nconst frame = renderer.begin_frame();\nframe.draw_commands([{ kind: "rectangle", draw: { rectangle: { x: 0, y: 0, width: 800, height: 450 }, color: { red: 0, green: 0, blue: 0, alpha: 1 } } }]);\nawait frame.submit();\nrenderer.dispose();',
     proof:
-      "Real Chromium tests assert secure context, GPU availability, adapter/device creation, deterministic readback, and two-game isolation.",
+      "CPU tests cover adapter option success, bare fallback, and populated failure diagnostics. Real Chromium tests assert secure context, GPU availability, adapter/device creation, deterministic readback, and two-game isolation.",
     limitations: "Render targets and constrained texture fragment effects are available; arbitrary GPU resource APIs remain deferred.",
   },
   {
